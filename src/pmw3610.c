@@ -353,7 +353,16 @@ static int pmw3610_async_init_configure(const struct device *dev) {
         err = pmw3610_read_reg(dev, reg, buf);
     }
 
+    /* Set 4ms run rate (bits 3-0 = 0x0D) without forcing awake (bits 7-4 = 0).
+     * The sensor still enters REST modes after RUN_DOWNSHIFT_TIME_MS of idle. */
     if (!err) {
+        err = pmw3610_write(dev, PMW3610_REG_PERFORMANCE, 0x0D);
+        if (err) {
+            LOG_ERR("Failed to set 4ms run rate");
+        }
+    }
+
+    if (!err && config->force_awake) {
         err = pmw3610_set_performance(dev, true);
     }
 
@@ -453,23 +462,14 @@ static int pmw3610_report_data(const struct device *dev) {
 #ifdef CONFIG_PMW3610_ALT_SMART_ALGORITHM
     int16_t shutter = ((int16_t)(buf[PMW3610_SHUTTER_H_POS] & 0x01) << 8) 
                     + buf[PMW3610_SHUTTER_L_POS];
-    if (data->sw_smart_flag && shutter < 45) {
+    if (data->sw_smart_flag && shutter < 40) {
         pmw3610_write(dev, 0x32, 0x00);
         data->sw_smart_flag = false;
     }
-    if (!data->sw_smart_flag && shutter > 45) {
+    if (!data->sw_smart_flag && shutter > 50) {
         pmw3610_write(dev, 0x32, 0x80);
         data->sw_smart_flag = true;
     }
-#endif
-
-#if CONFIG_PMW3610_ALT_REPORT_INTERVAL_MIN > 0
-    // purge accumulated delta, if last sampled had not been reported on last report tick
-    if (now - data->last_smp_time >= CONFIG_PMW3610_ALT_REPORT_INTERVAL_MIN) {
-        data->dx = 0;
-        data->dy = 0;
-    }
-    data->last_smp_time = now;
 #endif
 
     // accumulate delta until report in next iteration
@@ -495,12 +495,10 @@ static int pmw3610_report_data(const struct device *dev) {
 #endif
         data->dx = 0;
         data->dy = 0;
-        if (have_x) {
-            input_report(dev, config->evt_type, config->x_input_code, rx, !have_y, K_NO_WAIT);
-        }
-        if (have_y) {
-            input_report(dev, config->evt_type, config->y_input_code, ry, true, K_NO_WAIT);
-        }
+        /* Always report both axes together so they stay in one sync group.
+         * Reporting only one axis at slow speeds causes staircase movement. */
+        input_report(dev, config->evt_type, config->x_input_code, rx, false, K_NO_WAIT);
+        input_report(dev, config->evt_type, config->y_input_code, ry, true, K_NO_WAIT);
     }
 
     return err;
